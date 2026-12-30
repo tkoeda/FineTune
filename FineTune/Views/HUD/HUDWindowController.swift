@@ -69,15 +69,11 @@ final class HUDWindowController: MediaKeyHUDPresenting {
 
     // MARK: - Public API
 
-    /// Displays the HUD. Skipped when the foreground app is fullscreen or the popup is visible.
+    /// Displays the HUD. Skipped while the popup is visible.
     func show(sliderFraction: Double, mute: Bool, deviceName: String) {
         showCallCount += 1
         showDidUpdatePanel = false
 
-        guard !isForegroundAppFullscreen() else {
-            logger.debug("Skipping HUD show: foreground app is fullscreen")
-            return
-        }
         guard !popupVisibility.isVisible else {
             logger.debug("Skipping HUD show: popup is visible")
             return
@@ -180,7 +176,6 @@ final class HUDWindowController: MediaKeyHUDPresenting {
         )
     }
 
-    /// Hotkey-triggered per-app HUDs bypass the fullscreen guard because the user explicitly invoked them.
     private func presentPerApp(icon: NSImage?, title: String, content: PerAppHUDContent) {
         showCallCount += 1
         showDidUpdatePanel = false
@@ -301,7 +296,8 @@ final class HUDWindowController: MediaKeyHUDPresenting {
             backing: .buffered,
             defer: false
         )
-        p.level = .floating
+        // Above other apps' floating windows and full-screen content (#261, #289).
+        p.level = .screenSaver
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
         p.hasShadow = false
         p.isOpaque = false
@@ -382,30 +378,6 @@ final class HUDWindowController: MediaKeyHUDPresenting {
 
     private func reduceMotionEnabled() -> Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    }
-
-    // MARK: - Fullscreen guard
-
-    private func isForegroundAppFullscreen() -> Bool {
-        guard let frontmostApp = NSWorkspace.shared.frontmostApplication else { return false }
-        let pid = frontmostApp.processIdentifier
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let windowList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return false
-        }
-        guard let mainScreen = NSScreen.main else { return false }
-        let screenFrame = mainScreen.frame
-        for windowInfo in windowList {
-            guard let ownerPID = windowInfo[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid,
-                  let boundsDict = windowInfo[kCGWindowBounds as String] as? [String: Any],
-                  let boundsRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
-                continue
-            }
-            if boundsRect.width >= screenFrame.width && boundsRect.height >= screenFrame.height {
-                return true
-            }
-        }
-        return false
     }
 
     // MARK: - Suppression-degraded detection

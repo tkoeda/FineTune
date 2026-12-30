@@ -126,10 +126,11 @@ struct HUDWindowControllerPositionTests {
 @MainActor
 struct HUDWindowControllerTimerTests {
 
-    private func makeController(popupVisible: Bool = false) -> HUDWindowController {
+    private func makeController(popupVisible: Bool = false, style: HUDStyle = .tahoe) -> HUDWindowController {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
         let settings = SettingsManager(directory: tempDir)
+        settings.appSettings.hudStyle = style
         let status = MediaKeyStatus()
         let popup = PopupVisibilityService()
         popup.isVisible = popupVisible
@@ -151,7 +152,7 @@ struct HUDWindowControllerTimerTests {
 
     @Test("showCallCount increments even when the show is guard-skipped (counter tracks attempts)")
     func showCallCountTracksAttempts() {
-        // showCallCount is incremented before the fullscreen + popup guards, so
+        // showCallCount is incremented before the popup guard, so
         // it records every attempt regardless of whether the panel is actually shown.
         let hud = makeController()
         hud.show(sliderFraction: 0.5, mute: false, deviceName: "")
@@ -201,5 +202,32 @@ struct HUDWindowControllerTimerTests {
         hud.show(sliderFraction: 0.5, mute: false, deviceName: "Test Device")
         #expect(hud.showCallCount == 1)
         #expect(hud.showDidUpdatePanel == true)
+    }
+
+    // MARK: - Visibility over other windows
+
+    private var visiblePanels: [NSPanel] {
+        NSApp.windows.compactMap { $0 as? NSPanel }.filter { $0.isVisible && $0.level == .screenSaver }
+    }
+
+    @Test("HUD shows over a screen-sized window, in every style", arguments: HUDStyle.allCases)
+    func showsOverScreenSizedWindow(style: HUDStyle) throws {
+        let screen = try #require(NSScreen.main ?? NSScreen.screens.first)
+        // An invisible stand-in for a maximized window with the menu bar auto-hidden.
+        let maximized = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        maximized.isReleasedWhenClosed = false
+        maximized.alphaValue = 0
+        maximized.ignoresMouseEvents = true
+        maximized.orderFrontRegardless()
+        defer { maximized.close() }
+
+        let hud = makeController(style: style)
+        defer { hud.shutdown() }
+        hud.show(sliderFraction: 0.5, mute: false, deviceName: "Test Device")
+
+        #expect(hud.showDidUpdatePanel)
+        let panel = try #require(visiblePanels.last)
+        #expect(panel.level.rawValue > maximized.level.rawValue)
+        #expect(panel.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .fullScreenAuxiliary]))
     }
 }
