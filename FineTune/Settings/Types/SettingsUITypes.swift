@@ -34,12 +34,31 @@ enum MenuBarIconStyle: String, Codable, CaseIterable, Identifiable {
 
 /// Style of the on-screen HUD shown when media keys drive FineTune's volume.
 /// `.tahoe` renders a small top-right pill; `.classic` renders a center-bottom panel
-/// with 16 segment tiles matching Apple's pre-Tahoe HUD aesthetic.
+/// with 16 segment tiles matching Apple's pre-Tahoe HUD aesthetic; `.goldenGate` follows
+/// the glass pill of macOS 27.2 and later.
 enum HUDStyle: String, Codable, CaseIterable, Identifiable {
     case tahoe
     case classic
+    case goldenGate
 
     var id: String { rawValue }
+}
+
+/// How the Golden Gate HUD draws its level.
+enum GoldenGateBarStyle: String, Codable, CaseIterable, Identifiable {
+    /// 16 segments, turning into the smooth bar while the pointer is over the HUD.
+    case segmented
+    /// Always a continuous bar with a knob.
+    case smooth
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .segmented: return "Segmented"
+        case .smooth:    return "Smooth"
+        }
+    }
 }
 
 // MARK: - Appearance Preference

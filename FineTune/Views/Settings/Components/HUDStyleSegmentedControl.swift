@@ -2,7 +2,7 @@
 import SwiftUI
 
 /// Compact thumbnail picker for `HUDStyle`. Mirrors the existing
-/// `HUDStylePicker` thumbnails (Tahoe pill, Classic square + ticks) but
+/// `HUDStylePicker` thumbnails (Tahoe pill, Classic square + ticks, glass pill) but
 /// drops the title/description chrome so it fits a `CardRow` trailing slot.
 @MainActor
 struct HUDStyleSegmentedControl: View {
@@ -30,6 +30,7 @@ private struct HUDStyleOption: View {
 
     private var label: String {
         switch style {
+        case .goldenGate: return "Golden Gate"
         case .tahoe: return "Tahoe"
         case .classic: return "Classic"
         }
@@ -52,14 +53,40 @@ private struct HUDStyleOption: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .help(label)
     }
 
     @ViewBuilder
     private var thumbnail: some View {
         switch style {
+        case .goldenGate: goldenGateThumbnail
         case .tahoe: tahoeThumbnail
         case .classic: classicThumbnail
         }
+    }
+
+    private var goldenGateThumbnail: some View {
+        let tint = isSelected ? DesignTokens.Colors.accentPrimary : DesignTokens.Colors.textSecondary
+        return Capsule()
+            .fill(Color.primary.opacity(0.08))
+            .overlay {
+                Capsule()
+                    .stroke(tint.opacity(0.5), lineWidth: 0.75)
+            }
+            .overlay {
+                HStack(spacing: 3) {
+                    Image(systemName: "speaker.wave.2.fill")
+                        .font(.system(size: 7, weight: .medium))
+                        .foregroundStyle(tint.opacity(0.8))
+                    HStack(spacing: 1) {
+                        ForEach(0..<6) { idx in
+                            Rectangle()
+                                .fill(idx < 3 ? tint : tint.opacity(0.3))
+                                .frame(width: 3.5, height: 1.5)
+                        }
+                    }
+                }
+            }
     }
 
     private var tahoeThumbnail: some View {

@@ -11,10 +11,11 @@ final class HUDWindowController: MediaKeyHUDPresenting {
     private let popupVisibility: PopupVisibilityService
     private let logger = Logger(subsystem: "com.finetuneapp.FineTune", category: "HUDWindowController")
 
-    private var panel: NSPanel?
+    private var panel: HUDPanel?
     private var hostingView: NSHostingView<AnyView>?
     private var hideTask: Task<Void, Never>?
     private var styleAtLastShow: HUDStyle = .tahoe
+    let goldenGateModel = GoldenGateHUDModel()
 
     /// Slider fraction in [0, 1]. The wiring site converts to gain using the current device's tier.
     var volumeWriter: ((Double) -> Void)?
@@ -26,6 +27,8 @@ final class HUDWindowController: MediaKeyHUDPresenting {
 
     var hideDelayOverride: Duration?
     var frameProvider: () -> NSRect? = { NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame }
+    /// Finds FineTune's status item so the Golden Gate HUD can sit under it.
+    private let statusItemLocator = MenuBarPopupController()
     private(set) var showCallCount: Int = 0
     private(set) var showDidUpdatePanel: Bool = false
 
@@ -87,7 +90,9 @@ final class HUDWindowController: MediaKeyHUDPresenting {
         // takes effect immediately.
         panel.appearance = appearance.nsAppearance
 
-        // Classic is click-through; Tahoe takes mouse events for drag + hover.
+        panel.drawsActiveGlass = (style == .goldenGate)
+
+        // Classic is click-through; the others take mouse events for drag + hover.
         panel.ignoresMouseEvents = (style == .classic)
 
         let scheme = appearance.swiftUIColorScheme
@@ -95,6 +100,16 @@ final class HUDWindowController: MediaKeyHUDPresenting {
         let root: AnyView
         let size: NSSize
         switch style {
+        case .goldenGate:
+            root = AnyView(
+                GoldenGateStyleHUD(
+                    model: goldenGateModel,
+                    onSliderChange: { [weak self] in self?.volumeWriter?($0) },
+                    onHoverChange: { [weak self] in self?.handleHoverChange($0) }
+                )
+                .preferredColorScheme(scheme)
+            )
+            size = GoldenGateStyleHUD.panelSize
         case .tahoe:
             root = AnyView(
                 TahoeStyleHUD(
@@ -132,7 +147,9 @@ final class HUDWindowController: MediaKeyHUDPresenting {
         panel.setContentSize(size)
         panel.setFrameOrigin(position(for: style, size: size))
 
-        if panel.isVisible {
+        if style == .goldenGate {
+            presentGoldenGate(panel, sliderFraction: Double(displayFraction), mute: mute)
+        } else if panel.isVisible {
             panel.orderFrontRegardless()
         } else {
             panel.alphaValue = 0
@@ -147,6 +164,53 @@ final class HUDWindowController: MediaKeyHUDPresenting {
 
         scheduleHide(for: style)
         postAccessibilityAnnouncement(panel: panel, sliderFraction: sliderFraction, mute: mute, deviceName: deviceName)
+    }
+
+    /// The pill animates itself (scale, fade, bar level), so the window's own alpha stays at 1.
+    private func presentGoldenGate(_ panel: NSPanel, sliderFraction: Double, mute: Bool) {
+        panel.alphaValue = 1
+        let model = goldenGateModel
+        let reduceMotion = reduceMotionEnabled()
+        model.reduceMotion = reduceMotion
+        model.barStyle = settingsManager.appSettings.goldenGateBarStyle
+        if !panel.isVisible {
+            model.isPresented = false
+            model.isPointerInside = isPointerOverGoldenGate
+        }
+
+        let levelAnimation: Animation?
+        if reduceMotion {
+            levelAnimation = nil
+        } else if model.isPresented {
+            levelAnimation = GoldenGateStyleHUD.levelChange
+        } else if GoldenGateStyleHUD.glidesOnAppear(from: model.sliderFraction, to: sliderFraction) {
+            levelAnimation = GoldenGateStyleHUD.levelChange.delay(GoldenGateStyleHUD.levelDelayOnAppear)
+        } else {
+            levelAnimation = nil
+        }
+
+        // Commit the hidden state first, or there is nothing to animate from.
+        hostingView?.layoutSubtreeIfNeeded()
+        panel.orderFrontRegardless()
+        withAnimation(levelAnimation) {
+            model.sliderFraction = sliderFraction
+            model.mute = mute
+        }
+        withAnimation(reduceMotion ? GoldenGateStyleHUD.reducedMotionFade : GoldenGateStyleHUD.appear) {
+            model.isPresented = true
+        }
+    }
+
+    private func dismissGoldenGate(_ panel: NSPanel) {
+        let reduceMotion = reduceMotionEnabled()
+        goldenGateModel.reduceMotion = reduceMotion
+        withAnimation(reduceMotion ? GoldenGateStyleHUD.reducedMotionFade : GoldenGateStyleHUD.disappear) {
+            goldenGateModel.isPresented = false
+        } completion: { [weak self] in
+            // A key press during the fade presents the HUD again; leave that one up.
+            guard let self, !goldenGateModel.isPresented, styleAtLastShow == .goldenGate else { return }
+            panel.orderOut(nil)
+        }
     }
 
     func showPerAppVolumeHUD(app: AudioApp, sliderFraction: Double) {
@@ -190,6 +254,7 @@ final class HUDWindowController: MediaKeyHUDPresenting {
         let panel = ensurePanel()
         panel.appearance = appearance.nsAppearance
         panel.ignoresMouseEvents = true
+        panel.drawsActiveGlass = false
 
         let scheme = appearance.swiftUIColorScheme
         let root = AnyView(
@@ -237,6 +302,10 @@ final class HUDWindowController: MediaKeyHUDPresenting {
         hideTask?.cancel()
         hideTask = nil
         guard let panel, panel.isVisible else { return }
+        if styleAtLastShow == .goldenGate {
+            dismissGoldenGate(panel)
+            return
+        }
         let duration = reduceMotionEnabled() ? 0.08 : 0.11
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
@@ -249,15 +318,47 @@ final class HUDWindowController: MediaKeyHUDPresenting {
 
     // MARK: - Position Math
 
-    /// Tahoe: top-right. Classic: bottom-center. Under suppression-degraded,
-    /// Tahoe shifts left so it doesn't overlap the native top-right HUD.
+    /// Where the Golden Gate pill hangs from.
+    enum GoldenGateAnchor: Equatable {
+        /// Centred under FineTune's menu bar icon.
+        case menuBarIcon(midX: CGFloat)
+        /// The menu bar is showing but FineTune's icon could not be located.
+        case topRight
+        /// The menu bar is hidden, or only revealed for now. macOS centres its own HUD in both cases.
+        case topCenter
+    }
+
+    /// A revealed auto-hidden menu bar covers part of `visibleFrame`; a permanent one does not.
+    static func goldenGateAnchor(
+        menuBarBottom: CGFloat?,
+        visibleFrameTop: CGFloat,
+        iconMidX: CGFloat?
+    ) -> GoldenGateAnchor {
+        guard let menuBarBottom, menuBarBottom > visibleFrameTop - 2 else { return .topCenter }
+        return iconMidX.map { .menuBarIcon(midX: $0) } ?? .topRight
+    }
+
+    /// Golden Gate: `goldenGateAnchor`. Tahoe: top-right. Classic: bottom-center. Under
+    /// suppression-degraded, the top styles shift left so they don't overlap the native HUD.
     static func computePosition(
         style: HUDStyle,
         size: NSSize,
         visibleFrame: NSRect,
-        suppressionDegraded: Bool
+        suppressionDegraded: Bool,
+        goldenGateAnchor: GoldenGateAnchor = .topRight
     ) -> NSPoint {
         switch style {
+        case .goldenGate:
+            let midX: CGFloat
+            switch goldenGateAnchor {
+            case _ where suppressionDegraded: midX = visibleFrame.minX + visibleFrame.width * 0.25
+            case .menuBarIcon(let iconMidX):  midX = iconMidX
+            case .topRight:                   midX = visibleFrame.maxX
+            case .topCenter:                  midX = visibleFrame.midX
+            }
+            let x = min(max(midX - size.width / 2, visibleFrame.minX + 8), visibleFrame.maxX - size.width - 8)
+            // Whole points keep the odd-width pill sharp on 1x displays.
+            return NSPoint(x: x.rounded(.down), y: visibleFrame.maxY - size.height - 10)
         case .tahoe:
             if suppressionDegraded {
                 let x = visibleFrame.minX + visibleFrame.width * 0.25 - size.width / 2
@@ -275,7 +376,34 @@ final class HUDWindowController: MediaKeyHUDPresenting {
         }
     }
 
+    /// Origin for a panel of `GoldenGateStyleHUD.panelSize`; the pill sits inset inside it.
+    private func goldenGatePanelOrigin(on screen: NSScreen) -> NSPoint {
+        var frame = screen.visibleFrame
+        let menuBarBottom = MenuBarGeometry.menuBarBottom(on: screen)
+        let iconWindow = statusItemLocator.findStatusItem()?.button?.window
+        let anchor = Self.goldenGateAnchor(
+            menuBarBottom: menuBarBottom,
+            visibleFrameTop: frame.maxY,
+            iconMidX: MenuBarGeometry.iconMidX(on: screen, statusItemWindow: iconWindow)
+        )
+        if let menuBarBottom {
+            // `visibleFrame` ignores an auto-hidden menu bar while the pointer reveals it.
+            frame.size.height = min(frame.maxY, menuBarBottom) - frame.minY
+        }
+        let pill = Self.computePosition(
+            style: .goldenGate,
+            size: GoldenGateStyleHUD.pillSize,
+            visibleFrame: frame,
+            suppressionDegraded: mediaKeyStatus.suppressionDegraded,
+            goldenGateAnchor: anchor
+        )
+        return NSPoint(x: pill.x - GoldenGateStyleHUD.panelInset, y: pill.y - GoldenGateStyleHUD.panelInset)
+    }
+
     private func position(for style: HUDStyle, size: NSSize) -> NSPoint {
+        if style == .goldenGate, let screen = NSScreen.main ?? NSScreen.screens.first {
+            return goldenGatePanelOrigin(on: screen)
+        }
         let frame = frameProvider() ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         return Self.computePosition(
             style: style,
@@ -287,10 +415,10 @@ final class HUDWindowController: MediaKeyHUDPresenting {
 
     // MARK: - Panel construction
 
-    private func ensurePanel() -> NSPanel {
+    private func ensurePanel() -> HUDPanel {
         if let existing = panel { return existing }
 
-        let p = NSPanel(
+        let p = HUDPanel(
             contentRect: NSRect(x: 0, y: 0, width: 300, height: 72),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -299,11 +427,13 @@ final class HUDWindowController: MediaKeyHUDPresenting {
         // Above other apps' floating windows and full-screen content (#261, #289).
         p.level = .screenSaver
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
+        // The HUD animates itself; AppKit's own zoom and fade would run on top of it.
+        p.animationBehavior = .none
         p.hasShadow = false
         p.isOpaque = false
         p.backgroundColor = .clear
         p.ignoresMouseEvents = true
-        // Needed for Tahoe hover/drag on a non-activating panel.
+        // Needed for hover/drag on a non-activating panel.
         p.acceptsMouseMovedEvents = true
         p.hidesOnDeactivate = false
         p.isMovable = false
@@ -321,9 +451,20 @@ final class HUDWindowController: MediaKeyHUDPresenting {
         let delay = hideDelay(for: style)
         hideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
-            self?.hide()
+            guard let self, !Task.isCancelled else { return }
+            // A key press restarts this timer even while the pointer is on the HUD.
+            if style == .goldenGate, isPointerOverGoldenGate {
+                scheduleHide(for: style)
+            } else {
+                hide()
+            }
         }
+    }
+
+    private var isPointerOverGoldenGate: Bool {
+        guard let panel else { return false }
+        let inset = GoldenGateStyleHUD.panelInset
+        return panel.frame.insetBy(dx: inset, dy: inset).contains(NSEvent.mouseLocation)
     }
 
     private func handleHoverChange(_ hovering: Bool) {

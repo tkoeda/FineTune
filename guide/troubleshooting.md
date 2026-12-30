@@ -77,14 +77,16 @@ Media keys (F10 / F11 / F12) are opt-in and require the **Accessibility** permis
 
 1. Open **System Settings** → **Privacy & Security** → **Accessibility**
 2. Enable FineTune in the list. If it's already on, toggle it off and back on to clear a rare permission-bootstrap race.
-3. Open FineTune Settings → **Media Keys & HUD**, turn on **Control volume with media keys**, and pick a HUD style (Tahoe or Classic) or disable the HUD
+3. Open FineTune Settings → **Media Keys & HUD**, turn on **Control volume with media keys**, and pick a HUD style (Tahoe, Classic or Golden Gate) or disable the HUD
 
 If the keys still don't work right after launch, a WindowServer handoff can briefly swallow the first keypress. Try once more; subsequent presses are reliable.
 
 ## Volume HUD not appearing
 
 - Check Settings → **Media Keys & HUD**. The HUD is off by default and has to be enabled separately from the media-key toggle.
-- Switch HUD styles if one isn't rendering. Tahoe uses macOS 26's system HUD look; Classic matches the older translucent rounded-rect style.
+- Switch HUD styles if one isn't rendering. Tahoe uses macOS 26's system HUD look; Classic matches the older translucent rounded-rect style; Golden Gate follows the glass pill of macOS 27.
+- If Golden Gate looks flat, without a bright rim, a macOS update has probably dropped the undocumented AppKit method (`_hasActiveAppearance`) that its glass relies on. The HUD still works.
+- Before going back to a FineTune version without Golden Gate, pick Tahoe or Classic. Older versions cannot read the new style and reset all settings, leaving the old ones in `settings.backup.json`.
 
 ## EQ not applying / sounds the same
 

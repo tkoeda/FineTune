@@ -31,9 +31,9 @@ struct HUDStyleCodableTests {
         #expect(s == "\"classic\"")
     }
 
-    @Test("HUDStyle.allCases has exactly 2 entries")
-    func allCasesCount() {
-        #expect(HUDStyle.allCases.count == 2)
+    @Test("Tahoe, Classic and Golden Gate are all offered")
+    func allCasesOffered() {
+        #expect(HUDStyle.allCases == [.tahoe, .classic, .goldenGate])
     }
 
     @Test("id property matches rawValue")
@@ -60,10 +60,12 @@ struct HUDStyleCodableTests {
     func appSettingsHUDStyleRoundTrip() throws {
         var settings = AppSettings()
         settings.hudStyle = .classic
+        settings.goldenGateBarStyle = .smooth
         settings.mediaKeyControlEnabled = false
         let data = try JSONEncoder().encode(settings)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
         #expect(decoded.hudStyle == .classic)
+        #expect(decoded.goldenGateBarStyle == .smooth)
         #expect(decoded.mediaKeyControlEnabled == false)
     }
 
@@ -84,7 +86,15 @@ struct HUDStyleCodableTests {
         let data = Data(json.utf8)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
         #expect(decoded.hudStyle == .tahoe)
+        #expect(decoded.goldenGateBarStyle == .segmented)
         #expect(decoded.mediaKeyControlEnabled == true)
+    }
+
+    @Test("A saved HUD style is kept", arguments: HUDStyle.allCases)
+    @MainActor
+    func savedHUDStyleIsKept(style: HUDStyle) throws {
+        let data = Data(#"{"hudStyle": "\#(style.rawValue)"}"#.utf8)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data).hudStyle == style)
     }
 
     @Test("SettingsManager.Settings round-trip preserves hudStyle")

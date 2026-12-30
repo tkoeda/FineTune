@@ -85,6 +85,20 @@ struct ShortcutsTab: View {
                 ) {
                     HUDStyleSegmentedControl(selection: $settings.appSettings.hudStyle)
                 }
+                if settings.appSettings.hudStyle == .goldenGate {
+                    SettingsRowDivider()
+                    SettingsRow(
+                        "HUD Bar",
+                        description: "How the Golden Gate style shows the level"
+                    ) {
+                        Picker("HUD Bar", selection: $settings.appSettings.goldenGateBarStyle) {
+                            ForEach(GoldenGateBarStyle.allCases) { Text($0.displayName).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
             }
         }
     }

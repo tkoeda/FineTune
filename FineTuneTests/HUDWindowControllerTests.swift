@@ -120,6 +120,87 @@ struct HUDWindowControllerPositionTests {
     }
 }
 
+// MARK: - Golden Gate placement
+
+@Suite("HUDWindowController — Golden Gate placement")
+@MainActor
+struct GoldenGatePlacementTests {
+    private let visible = NSRect(x: 0, y: 0, width: 1920, height: 1050)  // 1080 minus a 30pt menu bar
+    private let pill = GoldenGateStyleHUD.pillSize
+
+    private func origin(_ anchor: HUDWindowController.GoldenGateAnchor, degraded: Bool = false) -> NSPoint {
+        HUDWindowController.computePosition(
+            style: .goldenGate, size: pill, visibleFrame: visible,
+            suppressionDegraded: degraded, goldenGateAnchor: anchor
+        )
+    }
+
+    @Test("Centred under the menu bar icon, 10pt below the menu bar")
+    func underIcon() {
+        #expect(origin(.menuBarIcon(midX: 1300)) == NSPoint(x: 1146, y: 974))
+    }
+
+    @Test("Stays 8pt inside the screen when the icon is near an edge", arguments: zip([CGFloat(1910), 5], [CGFloat(1605), 8]))
+    func clampedToScreen(iconMidX: CGFloat, expectedX: CGFloat) {
+        #expect(origin(.menuBarIcon(midX: iconMidX)).x == expectedX)
+    }
+
+    @Test("Top centre when there is no menu bar, top right when the icon is unknown")
+    func fallbacks() {
+        #expect(origin(.topCenter).x == CGFloat(806))
+        #expect(origin(.topRight).x == CGFloat(1605))
+    }
+
+    @Test("Hangs from the icon only under a permanent menu bar, not one revealed from auto-hide")
+    func anchorForMenuBar() {
+        func anchor(_ bottom: CGFloat?, _ top: CGFloat, _ icon: CGFloat? = 1300) -> HUDWindowController.GoldenGateAnchor {
+            HUDWindowController.goldenGateAnchor(menuBarBottom: bottom, visibleFrameTop: top, iconMidX: icon)
+        }
+        #expect(anchor(1050, 1050) == .menuBarIcon(midX: 1300))
+        #expect(anchor(1050, 1050, nil) == .topRight)
+        #expect(anchor(1050, 1080) == .topCenter)
+        #expect(anchor(nil, 1080) == .topCenter)
+    }
+
+    @Test("Moves clear of the native HUD when suppression is degraded")
+    func degraded() {
+        #expect(origin(.menuBarIcon(midX: 1300), degraded: true).x == CGFloat(326))
+        #expect(origin(.topCenter, degraded: true).x == CGFloat(326))
+    }
+
+    // MARK: Menu bar geometry (a main display with a second one to its lower left)
+
+    private let main = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    private let second = CGRect(x: -1440, y: -600, width: 1440, height: 900)
+
+    @Test("A menu bar on the screen's top edge is visible")
+    func menuBarVisible() {
+        let bars = [CGRect(x: 0, y: 0, width: 1920, height: 30), CGRect(x: -1440, y: 780, width: 1440, height: 38)]
+        #expect(MenuBarGeometry.menuBarBottom(screenFrame: main, primaryHeight: 1080, barBounds: bars) == 1050)
+        #expect(MenuBarGeometry.menuBarBottom(screenFrame: second, primaryHeight: 1080, barBounds: bars) == 262)
+    }
+
+    @Test("An auto-hidden menu bar, parked above the screen, is not visible")
+    func menuBarHidden() {
+        let bars = [CGRect(x: 0, y: -30, width: 1920, height: 30), CGRect(x: -1440, y: 742, width: 1440, height: 38)]
+        #expect(MenuBarGeometry.menuBarBottom(screenFrame: main, primaryHeight: 1080, barBounds: bars) == nil)
+        #expect(MenuBarGeometry.menuBarBottom(screenFrame: second, primaryHeight: 1080, barBounds: bars) == nil)
+    }
+
+    @Test("Icon position carries to another display from the right edge")
+    func iconOnOtherDisplay() {
+        let icon = CGRect(x: -600, y: 262, width: 24, height: 38)
+        #expect(MenuBarGeometry.iconMidX(targetFrame: main, iconFrame: icon, iconScreenFrame: second) == CGFloat(1332))
+        #expect(MenuBarGeometry.iconMidX(targetFrame: second, iconFrame: icon, iconScreenFrame: second) == CGFloat(-588))
+    }
+
+    @Test("A status item parked at the left edge is ignored")
+    func parkedIcon() {
+        let parked = CGRect(x: -1440, y: 262, width: 24, height: 38)
+        #expect(MenuBarGeometry.iconMidX(targetFrame: main, iconFrame: parked, iconScreenFrame: second) == nil)
+    }
+}
+
 // MARK: - Hide timer + style-specific delay
 
 @Suite("HUDWindowController — hide timer + per-style delay")
@@ -170,9 +251,10 @@ struct HUDWindowControllerTimerTests {
 
     // MARK: - Per-style hide delay (AC #17)
 
-    @Test("hideDelay is 1100 ms for both styles")
-    func hideDelayIs1100msForBothStyles() {
+    @Test("hideDelay is 1100 ms for every style")
+    func hideDelayIs1100msForEveryStyle() {
         let hud = makeController()
+        #expect(hud.hideDelay(for: .goldenGate) == .milliseconds(1100))
         #expect(hud.hideDelay(for: .tahoe) == .milliseconds(1100))
         #expect(hud.hideDelay(for: .classic) == .milliseconds(1100))
     }
@@ -229,5 +311,75 @@ struct HUDWindowControllerTimerTests {
         let panel = try #require(visiblePanels.last)
         #expect(panel.level.rawValue > maximized.level.rawValue)
         #expect(panel.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .fullScreenAuxiliary]))
+        // AppKit's own zoom would run on top of the HUD's animation.
+        #expect(panel.animationBehavior == .none)
+    }
+
+    @Test("Only Golden Gate draws active glass, and no style can take keyboard focus", arguments: HUDStyle.allCases)
+    func activeGlassWithoutFocus(style: HUDStyle) throws {
+        let hud = makeController(style: style)
+        defer { hud.shutdown() }
+        hud.show(sliderFraction: 0.5, mute: false, deviceName: "Test Device")
+
+        let panel = try #require(visiblePanels.last as? HUDPanel)
+        #expect(panel.hudHasActiveAppearance() == (style == .goldenGate))
+        #expect(!panel.canBecomeKey)
+        #expect(!panel.canBecomeMain)
+        panel.makeKey()
+        #expect(!panel.isKeyWindow)
+    }
+
+    @Test("Pointer tracking works without keyboard focus and drives the knob")
+    func pointerTracking() throws {
+        let hud = makeController(style: .goldenGate)
+        defer { hud.shutdown() }
+        hud.show(sliderFraction: 0.5, mute: false, deviceName: "")
+        let panel = try #require(visiblePanels.last)
+        let content = try #require(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        func areas(in view: NSView) -> [NSTrackingArea] {
+            view.trackingAreas + view.subviews.flatMap { areas(in: $0) }
+        }
+        let area = try #require(areas(in: content).first {
+            $0.options.contains([.activeAlways, .mouseEnteredAndExited])
+        })
+        let responder = try #require(area.owner as? NSResponder)
+        for (type, expected) in [(NSEvent.EventType.mouseEntered, true), (.mouseExited, false)] {
+            let event = try #require(NSEvent.enterExitEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+            ))
+            if expected { responder.mouseEntered(with: event) } else { responder.mouseExited(with: event) }
+            #expect(hud.goldenGateModel.isPointerInside == expected)
+            #expect(!panel.isKeyWindow)
+        }
+    }
+
+    @Test("AppKit still has the undocumented method behind the active glass; without it the HUD goes flat")
+    func activeGlassHookExists() {
+        #expect(NSPanel.instancesRespond(to: NSSelectorFromString("_hasActiveAppearance")))
+    }
+
+    @Test("Golden Gate leaves the screen after hiding, but not if shown again mid-fade")
+    func goldenGateHideAndReshow() async throws {
+        let hud = makeController(style: .goldenGate)
+        hud.hideDelayOverride = .seconds(30)
+        defer { hud.shutdown() }
+        hud.show(sliderFraction: 0.5, mute: false, deviceName: "")
+        let panel = try #require(visiblePanels.last)
+
+        hud.hide()
+        try await Task.sleep(for: .milliseconds(100))
+        hud.show(sliderFraction: 0.6, mute: false, deviceName: "")
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(panel.isVisible)
+
+        hud.hide()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while panel.isVisible, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!panel.isVisible)
     }
 }
